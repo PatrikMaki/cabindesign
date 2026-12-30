@@ -1,5 +1,8 @@
 //! Cabindesign: design a small cabin in 2D and 3D.
 
+// The packaged program opens no console window of its own on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod editor;
 mod files;
 mod plan;
@@ -13,15 +16,15 @@ use bevy::{
         render_resource::BlendState,
         view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
     },
-    winit::WinitSettings,
+    winit::{UpdateMode, WinitSettings},
 };
 use bevy_egui::{
     EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext,
 };
-use cabin_core::{Cabin, FurnitureKind, Lang};
+use cabin_core::{Cabin, FurnitureKind, Lang, store::Store};
 use editor::{Editor, Layout};
 use files::Files;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 use view3d::{Orbit, SpaceRect};
 
 const HELP: &str = "\
@@ -86,31 +89,31 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
 
 /// Opens the given file, or the work left from last time, or the example.
 fn first_editor(args: &Args) -> Result<Editor, String> {
-    let mut files = Files::new(args.dir.clone().unwrap_or_else(Files::default_dir));
+    let mut files = Files::new(args.dir.clone().unwrap_or_else(Store::default_dir));
     if let Some(path) = &args.file {
-        let cabin = files::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let cabin =
+            cabin_core::store::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         // Saving goes back to the same file.
         if path.extension().is_some_and(|e| e == "json")
             && let (Some(dir), Some(stem)) = (path.parent(), path.file_stem())
         {
-            files.dir = match dir.as_os_str().is_empty() {
+            files.store.dir = match dir.as_os_str().is_empty() {
                 true => ".".into(),
                 false => dir.to_owned(),
             };
             files.name = stem.to_str().map(str::to_owned);
+            files.seen = files.name.as_ref().and_then(|n| files.store.stamp(n));
         }
         return Ok(Editor::new(cabin, files));
     }
     if args.screenshot.is_some() {
         return Ok(Editor::new(Cabin::example(), files));
     }
-    match files.load_autosave() {
-        Some(Ok(cabin)) => {
-            files.saved = None;
-            Ok(Editor::new(cabin, files))
-        }
+    match files.resume() {
+        Some(Ok(cabin)) => Ok(Editor::new(cabin, files)),
         Some(Err(error)) => {
             files.keep_bad_autosave();
+            (files.name, files.saved) = (None, Some(0));
             let mut ed = Editor::new(Cabin::example(), files);
             ed.notice = Some((format!("autosave: {error}"), true));
             Ok(ed)
@@ -176,8 +179,13 @@ fn main() {
             .add_systems(Update, take_shot);
     } else {
         // Draws only when something happens, to save the battery.
-        app.insert_resource(WinitSettings::desktop_app())
-            .add_systems(Last, autosave);
+        // Once a second it looks whether another program has changed the open cabin.
+        app.insert_resource(WinitSettings {
+            focused_mode: UpdateMode::reactive(Duration::from_secs(1)),
+            unfocused_mode: UpdateMode::reactive_low_power(Duration::from_secs(1)),
+        })
+        .add_systems(First, look_for_changes)
+        .add_systems(Last, autosave);
     }
     app.run();
 }
@@ -210,14 +218,25 @@ fn draw_ui(
     Ok(())
 }
 
+fn look_for_changes(mut ed: ResMut<Editor>, mut last: Local<Duration>, time: Res<Time<Real>>) {
+    if time.elapsed().saturating_sub(*last) >= Duration::from_millis(500) {
+        *last = time.elapsed();
+        ed.look_for_changes();
+    }
+}
+
 fn autosave(mut ed: ResMut<Editor>, buttons: Res<ButtonInput<MouseButton>>) {
     let revision = ed.history.revision();
-    if ed.files.autosaved == revision || buttons.get_pressed().next().is_some() {
+    if buttons.get_pressed().next().is_some() {
         return;
     }
-    // Tried once for each change, so a full disk does not make it try on every frame.
-    ed.files.autosaved = revision;
-    if let Err(error) = ed.files.autosave(ed.cabin()) {
+    let mut done = Ok(());
+    if ed.files.autosaved != revision {
+        // Tried once for each change, so a full disk does not make it try on every frame.
+        ed.files.autosaved = revision;
+        done = ed.files.autosave(ed.cabin());
+    }
+    if let Err(error) = done.and(ed.files.keep_session(revision)) {
         ed.notice = Some((format!("autosave: {error}"), true));
     }
 }
@@ -254,47 +273,140 @@ mod tests {
         assert!(args(&["--nope"]).is_err());
     }
 
-    #[test]
-    fn files_and_autosave() {
-        let dir = std::env::temp_dir().join(format!("cabindesign-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut start = Args {
-            dir: Some(dir.clone()),
-            ..default()
-        };
-        let mut ed = first_editor(&start).unwrap();
-        ed.apply(Command::SetName { name: "Koe".into() });
-        ed.files.save("Järvi mökki", ed.cabin()).unwrap();
-        assert_eq!(ed.files.list(), ["Järvi mökki"]);
-        assert_eq!(&ed.files.load("Järvi mökki").unwrap(), ed.cabin());
+    /// A folder of its own for each test, removed at the end.
+    struct Folder(PathBuf);
 
-        // The work in hand comes back, marked as not saved.
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let name = format!("cabindesign-{name}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+        fn args(&self) -> Args {
+            Args {
+                dir: Some(self.0.clone()),
+                ..default()
+            }
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn name(ed: &mut Editor, name: &str) {
+        ed.apply(Command::SetName { name: name.into() });
+        ed.history.end_gesture();
+    }
+
+    /// Saves as the app does.
+    fn save(ed: &mut Editor, file: &str) {
+        ed.files.store.save(file, ed.cabin()).unwrap();
+        ed.files.name = Some(file.into());
+        ed.files.seen = ed.files.store.stamp(file);
+        ed.files.saved = Some(ed.history.revision());
+    }
+
+    fn close(ed: &mut Editor) {
         ed.files.autosave(ed.cabin()).unwrap();
-        let again = first_editor(&start).unwrap();
-        assert_eq!(again.cabin().name, "Koe");
-        assert_eq!(again.files.saved, None);
-        assert_eq!(again.files.list().len(), 1);
+        ed.files.keep_session(ed.history.revision()).unwrap();
+    }
 
-        // A broken one is put aside, not lost.
-        std::fs::write(dir.join(".autosave.json"), "{").unwrap();
-        assert!(first_editor(&start).unwrap().notice.is_some());
-        assert!(dir.join(".autosave-unreadable.json").exists());
-
-        start.file = Some(ed.files.path("Järvi mökki"));
-        let opened = first_editor(&start).unwrap();
-        assert_eq!(opened.files.name.as_deref(), Some("Järvi mökki"));
-        start.file = Some(dir.join("missing.json"));
-        assert!(first_editor(&start).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn change_elsewhere(ed: &Editor, file: &str, name: &str) {
+        let mut cabin = ed.files.store.load(file).unwrap();
+        cabin.name = name.into();
+        ed.files.store.save(file, &cabin).unwrap();
     }
 
     #[test]
-    fn file_names() {
-        for good in ["Mökki 1", "a.b"] {
-            assert!(files::good_name(good));
-        }
-        for bad in ["", ".x", "../x", "a/b", " a", "a:b", "a\n"] {
-            assert!(!files::good_name(bad), "{bad:?}");
-        }
+    fn unsaved_work_comes_back_with_its_file() {
+        let folder = Folder::new("unsaved");
+        let mut ed = first_editor(&folder.args()).unwrap();
+        save(&mut ed, "Järvi");
+        name(&mut ed, "Koe");
+        close(&mut ed);
+        let again = first_editor(&folder.args()).unwrap();
+        assert_eq!(again.cabin().name, "Koe");
+        assert_eq!(again.files.name.as_deref(), Some("Järvi"));
+        assert_eq!(again.files.saved, None);
+    }
+
+    #[test]
+    fn saved_work_comes_back_as_others_left_it() {
+        let folder = Folder::new("saved");
+        let mut ed = first_editor(&folder.args()).unwrap();
+        save(&mut ed, "Järvi");
+        close(&mut ed);
+        change_elsewhere(&ed, "Järvi", "Tekoäly");
+        let mut again = first_editor(&folder.args()).unwrap();
+        assert_eq!(again.cabin().name, "Tekoäly");
+        assert_eq!(again.files.saved, Some(0));
+        again.look_for_changes();
+        assert!(again.files.dialog.is_none() && !again.history.can_undo());
+    }
+
+    #[test]
+    fn a_broken_automatic_copy_is_put_aside() {
+        let folder = Folder::new("broken");
+        std::fs::create_dir_all(&folder.0).unwrap();
+        std::fs::write(folder.0.join(".autosave.json"), "{").unwrap();
+        assert!(first_editor(&folder.args()).unwrap().notice.is_some());
+        assert!(folder.0.join(".autosave-unreadable.json").exists());
+    }
+
+    #[test]
+    fn a_file_can_be_named() {
+        let folder = Folder::new("named");
+        let mut ed = first_editor(&folder.args()).unwrap();
+        save(&mut ed, "Järvi");
+        let mut start = folder.args();
+        start.file = Some(folder.0.join("Järvi.json"));
+        let mut opened = first_editor(&start).unwrap();
+        assert_eq!(opened.files.name.as_deref(), Some("Järvi"));
+        opened.look_for_changes();
+        assert!(opened.notice.is_none());
+        start.file = Some(folder.0.join("missing.json"));
+        assert!(first_editor(&start).is_err());
+    }
+
+    #[test]
+    fn changes_from_elsewhere_show_and_can_be_undone() {
+        let folder = Folder::new("elsewhere");
+        let mut ed = first_editor(&folder.args()).unwrap();
+        save(&mut ed, "Järvi");
+        let mine = ed.cabin().name.clone();
+        ed.look_for_changes();
+        assert!(ed.notice.is_none());
+        change_elsewhere(&ed, "Järvi", "Tekoäly");
+        ed.look_for_changes();
+        assert_eq!(ed.cabin().name, "Tekoäly");
+        assert_eq!(ed.files.saved, Some(ed.history.revision()));
+        ed.undo();
+        assert_eq!(ed.cabin().name, mine);
+        // Undone here, it is unsaved work, and the file does not come back by itself.
+        ed.look_for_changes();
+        assert_eq!(ed.cabin().name, mine);
+        assert!(ed.files.dialog.is_none());
+    }
+
+    #[test]
+    fn unsaved_work_is_never_replaced_unasked() {
+        let folder = Folder::new("conflict");
+        let mut ed = first_editor(&folder.args()).unwrap();
+        save(&mut ed, "Järvi");
+        name(&mut ed, "Oma");
+        change_elsewhere(&ed, "Järvi", "Tekoäly");
+        ed.look_for_changes();
+        assert_eq!(ed.cabin().name, "Oma");
+        let Some(files::Dialog::Changed { theirs, stamp }) = ed.files.dialog.take() else {
+            panic!("it should ask");
+        };
+        ed.take_theirs(*theirs, stamp);
+        assert_eq!(ed.cabin().name, "Tekoäly");
+        ed.undo();
+        assert_eq!(ed.cabin().name, "Oma");
     }
 }

@@ -2,12 +2,14 @@
 
 use crate::{
     editor::{Editor, Layout},
-    files::{Dialog, Next, good_name},
+    files::{Dialog, Next},
     plan::plan_ui,
 };
 use bevy_egui::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText};
 use cabin_core::{
+    guide,
     rules::{AREA_LIMIT, LOFT_SHARE, Severity, VOLUME_LIMIT},
+    store::good_name,
     *,
 };
 use std::ops::RangeInclusive;
@@ -41,6 +43,8 @@ pub fn ui(ctx: &egui::Context, ed: &mut Editor) -> Option<egui::Rect> {
                 selection_ui(ui, ed);
                 ui.separator();
                 findings_ui(ui, ed);
+                ui.separator();
+                guide_ui(ui, ed.lang);
             });
         });
     let space = match ed.layout {
@@ -77,7 +81,8 @@ fn shortcuts(ctx: &egui::Context, ed: &mut Editor) {
         ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
     };
     if ed.files.dialog.is_some() {
-        if pressed(Modifiers::NONE, Key::Escape) {
+        let must_choose = matches!(ed.files.dialog, Some(Dialog::Changed { .. }));
+        if !must_choose && pressed(Modifiers::NONE, Key::Escape) {
             ed.files.dialog = None;
         }
         return;
@@ -467,6 +472,7 @@ fn selection_ui(ui: &mut egui::Ui, ed: &mut Editor) {
                 let floor = t("Lattian korko", "Floor level");
                 mm(ui, floor, &mut l.level, 500..=20_000);
                 mm(ui, thickness, &mut l.thickness, 20..=600);
+                mm(ui, t("Kaide", "Railing"), &mut l.railing, 0..=2000);
             }
             Element::Partition(p) => {
                 mm(ui, east, &mut p.x, position.clone());
@@ -577,10 +583,33 @@ fn findings_ui(ui: &mut egui::Ui, ed: &mut Editor) {
     }
 }
 
+fn guide_ui(ui: &mut egui::Ui, lang: Lang) {
+    egui::CollapsingHeader::new(lang.pick("Säännöt ja lähteet", "The rules and their sources"))
+        .id_salt("guide")
+        .show(ui, |ui| {
+            quiet(
+                ui,
+                lang.pick(
+                    "Luettu 30.12.2026. Kunnan rakennusvalvonta päättää.",
+                    "Read on 30 December 2026. The municipality's building control decides.",
+                ),
+            );
+            for entry in guide::ENTRIES {
+                egui::CollapsingHeader::new(entry.title(lang))
+                    .id_salt(entry.title(Lang::Fi))
+                    .show(ui, |ui| {
+                        ui.label(entry.text(lang));
+                        ui.hyperlink_to(entry.source, entry.url);
+                    });
+            }
+        });
+}
+
 fn begin(ed: &mut Editor, cabin: Cabin, name: Option<String>) {
     ed.history.reset(cabin);
     ed.selected = None;
     ed.drag = None;
+    ed.files.seen = name.as_ref().and_then(|n| ed.files.store.stamp(n));
     ed.files.name = name;
     ed.files.saved = Some(ed.history.revision());
     ed.notice = None;
@@ -592,13 +621,18 @@ fn go_on(ed: &mut Editor, next: Next) {
         Next::Empty => begin(ed, Cabin::empty(), None),
         Next::Example => begin(ed, Cabin::example(), None),
         Next::Open => {
-            let names = ed.files.list();
+            let names = ed.files.store.list();
             ed.files.dialog = Some(Dialog::Open { names });
         }
     }
 }
 
 fn save(ed: &mut Editor) {
+    // Never writes over what another program did a moment ago without asking.
+    ed.look_for_changes();
+    if ed.files.dialog.is_some() {
+        return;
+    }
     match ed.files.name.clone() {
         Some(name) => save_to(ed, &name),
         None => save_as(ed),
@@ -617,10 +651,11 @@ fn save_as(ed: &mut Editor) {
 }
 
 fn save_to(ed: &mut Editor, name: &str) {
-    let saved = ed.files.save(name, ed.cabin());
+    let saved = ed.files.store.save(name, ed.cabin());
     ed.notice = Some(match saved {
         Ok(()) => {
             ed.files.name = Some(name.to_owned());
+            ed.files.seen = ed.files.store.stamp(name);
             ed.files.saved = Some(ed.history.revision());
             let done = ed.lang.pick("Tallennettu", "Saved");
             (format!("{done}: {name}"), false)
@@ -642,7 +677,7 @@ fn dialogs(ctx: &egui::Context, ed: &mut Editor) {
         match &mut dialog {
             Dialog::Open { names } => {
                 ui.heading(t("Avaa mökki", "Open a cabin"));
-                quiet(ui, ed.files.dir.display().to_string());
+                quiet(ui, ed.files.store.dir.display().to_string());
                 if names.is_empty() {
                     ui.label(t("Ei tallennettuja mökkejä.", "No saved cabins."));
                 }
@@ -652,7 +687,7 @@ fn dialogs(ctx: &egui::Context, ed: &mut Editor) {
                         for name in names {
                             if ui.button(name.as_str()).clicked() {
                                 stay = false;
-                                match ed.files.load(name) {
+                                match ed.files.store.load(name) {
                                     Ok(cabin) => begin(ed, cabin, Some(name.clone())),
                                     Err(e) => ed.notice = Some((format!("{name}: {e}"), true)),
                                 }
@@ -662,7 +697,7 @@ fn dialogs(ctx: &egui::Context, ed: &mut Editor) {
             }
             Dialog::SaveAs { name, replace } => {
                 ui.heading(t("Tallenna nimellä", "Save as"));
-                quiet(ui, ed.files.dir.display().to_string());
+                quiet(ui, ed.files.store.dir.display().to_string());
                 if ui.text_edit_singleline(name).changed() {
                     *replace = false;
                 }
@@ -688,12 +723,40 @@ fn dialogs(ctx: &egui::Context, ed: &mut Editor) {
                 };
                 if ui.add_enabled(good, egui::Button::new(text)).clicked() {
                     let own = ed.files.name.as_ref() == Some(name);
-                    if !*replace && !own && ed.files.path(name).exists() {
+                    if !*replace && !own && ed.files.store.path(name).exists() {
                         *replace = true;
                     } else {
                         save_to(ed, name);
                         stay = false;
                     }
+                }
+            }
+            Dialog::Changed { theirs, stamp } => {
+                ui.heading(t(
+                    "Toinen ohjelma muutti mökkiä",
+                    "Another program changed the cabin",
+                ));
+                ui.label(t(
+                    "Sinulla on tallentamattomia muutoksia. Kumpi jää? Jos otat toisen ohjelman version, voit palauttaa omasi kumoamalla.",
+                    "You have unsaved changes. Which one stays? If you take the other program's version, undo brings yours back.",
+                ));
+                if ui
+                    .button(t("Ota toisen ohjelman versio", "Take the other program's"))
+                    .clicked()
+                {
+                    ed.take_theirs((**theirs).clone(), *stamp);
+                    stay = false;
+                }
+                if ui
+                    .button(t("Pidä omani", "Keep mine"))
+                    .on_hover_text(t(
+                        "Seuraava tallennus korvaa toisen ohjelman version.",
+                        "Your next save replaces the other program's version.",
+                    ))
+                    .clicked()
+                {
+                    ed.files.seen = Some(*stamp);
+                    stay = false;
                 }
             }
             Dialog::Leave { next: to } => {
@@ -711,7 +774,8 @@ fn dialogs(ctx: &egui::Context, ed: &mut Editor) {
                 }
             }
         }
-        if ui.button(t("Peruuta", "Cancel")).clicked() {
+        let must_choose = matches!(dialog, Dialog::Changed { .. });
+        if !must_choose && ui.button(t("Peruuta", "Cancel")).clicked() {
             stay = false;
         }
     });

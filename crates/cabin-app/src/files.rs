@@ -1,20 +1,23 @@
-//! Project files: named JSON files in one folder, and an automatic copy of the work in hand.
+//! The open file: its name, whether it is saved, and changes others make to it.
 
-use cabin_core::Cabin;
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
+use cabin_core::{
+    Cabin,
+    store::{self, Session, Stamp, Store},
 };
+use std::{fs, io, path::PathBuf};
 
 const AUTOSAVE: &str = ".autosave.json";
 
 pub struct Files {
-    pub dir: PathBuf,
+    pub store: Store,
     /// The open file's name without its ending.
     pub name: Option<String>,
     /// The revision with nothing to lose: just saved, opened or begun. `None`: not saved.
     pub saved: Option<u64>,
+    /// The state of the open file this work is based on.
+    pub seen: Option<Stamp>,
     pub autosaved: u64,
+    session: Session,
     pub dialog: Option<Dialog>,
 }
 
@@ -30,6 +33,11 @@ pub enum Dialog {
     Leave {
         next: Next,
     },
+    /// The open file was changed by another program while there was unsaved work here.
+    Changed {
+        theirs: Box<Cabin>,
+        stamp: Stamp,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,88 +50,73 @@ pub enum Next {
 impl Files {
     pub fn new(dir: PathBuf) -> Self {
         Self {
-            dir,
+            store: Store::new(dir),
             name: None,
             saved: Some(0),
+            seen: None,
             autosaved: 0,
+            session: Session::default(),
             dialog: None,
         }
     }
 
-    pub fn default_dir() -> PathBuf {
-        std::env::home_dir()
-            .unwrap_or_default()
-            .join("Documents")
-            .join("Cabindesign")
-    }
-
-    pub fn path(&self, name: &str) -> PathBuf {
-        self.dir.join(format!("{name}.json"))
-    }
-
-    pub fn list(&self) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().into_string().ok()?;
-                let name = name.strip_suffix(".json")?;
-                (!name.starts_with('.')).then(|| name.to_owned())
-            })
-            .collect();
-        names.sort_by_key(|n| n.to_lowercase());
-        names
-    }
-
-    pub fn save(&self, name: &str, cabin: &Cabin) -> io::Result<()> {
-        write(&self.path(name), cabin)
-    }
-
-    pub fn load(&self, name: &str) -> Result<Cabin, String> {
-        read(&self.path(name))
+    /// The open file, if another program has changed it since it was last read or written here.
+    /// `None` also while it cannot be read.
+    pub fn changed_elsewhere(&self) -> Option<(Cabin, Stamp)> {
+        let name = self.name.as_ref()?;
+        let stamp = self.store.stamp(name)?;
+        if Some(stamp) == self.seen {
+            return None;
+        }
+        Some((self.store.load(name).ok()?, stamp))
     }
 
     pub fn autosave(&self, cabin: &Cabin) -> io::Result<()> {
-        write(&self.dir.join(AUTOSAVE), cabin)
+        store::write(&self.store.dir.join(AUTOSAVE), &cabin.to_json())
     }
 
-    pub fn load_autosave(&self) -> Option<Result<Cabin, String>> {
-        let path = self.dir.join(AUTOSAVE);
-        path.exists().then(|| read(&path))
+    /// Notes which file is open, for the next start and for the `cabin` tools.
+    pub fn keep_session(&mut self, revision: u64) -> io::Result<()> {
+        let now = Session {
+            name: self.name.clone(),
+            saved: self.saved == Some(revision),
+            seen: self.seen,
+        };
+        if now == self.session {
+            return Ok(());
+        }
+        self.session = now;
+        self.session.save(&self.store)
     }
 
-    /// Moves an autosave that cannot be read out of the way, so it is not written over.
+    /// The work left from last time: from its file if it was saved, or else the automatic copy.
+    pub fn resume(&mut self) -> Option<Result<Cabin, String>> {
+        let last = Session::load(&self.store);
+        self.name = last
+            .name
+            .filter(|n| store::good_name(n) && self.store.path(n).exists());
+        if last.saved
+            && let Some(name) = &self.name
+        {
+            let stamp = self.store.stamp(name);
+            if let Ok(cabin) = self.store.load(name) {
+                self.seen = stamp;
+                return Some(Ok(cabin));
+            }
+        }
+        self.seen = last.seen;
+        let path = self.store.dir.join(AUTOSAVE);
+        if !path.exists() {
+            self.name = None;
+            return None;
+        }
+        self.saved = None;
+        Some(store::read(&path))
+    }
+
+    /// Moves an automatic copy that cannot be read out of the way, so it is not written over.
     pub fn keep_bad_autosave(&self) {
-        let _ = fs::rename(
-            self.dir.join(AUTOSAVE),
-            self.dir.join(".autosave-unreadable.json"),
-        );
+        let dir = &self.store.dir;
+        let _ = fs::rename(dir.join(AUTOSAVE), dir.join(".autosave-unreadable.json"));
     }
-}
-
-/// Whether a name can be a file in the project folder and nowhere else.
-pub fn good_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 100
-        && !name.starts_with('.')
-        && name.trim() == name
-        && !name
-            .chars()
-            .any(|c| c.is_control() || r#"/\:*?"<>|"#.contains(c))
-}
-
-pub fn read(path: &Path) -> Result<Cabin, String> {
-    let json = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    Cabin::from_json(&json)
-}
-
-/// Writes a new file and then moves it in place, so a crash never leaves half a file.
-fn write(path: &Path, cabin: &Cabin) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let part = path.with_extension("json.part");
-    fs::write(&part, cabin.to_json())?;
-    fs::rename(&part, path)
 }

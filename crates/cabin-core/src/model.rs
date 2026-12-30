@@ -45,6 +45,7 @@ pub struct Roof {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum RoofKind {
     Gable,
     Shed,
@@ -80,6 +81,7 @@ pub struct Partition {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum WallRef {
     North,
     South,
@@ -90,6 +92,7 @@ pub enum WallRef {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum OpeningKind {
     Door,
     SlidingDoor,
@@ -116,10 +119,14 @@ pub struct Loft {
     /// The height of the loft's floor (its top surface).
     pub level: Mm,
     pub thickness: Mm,
+    /// The height of the railing on the open sides; 0 for none.
+    #[serde(default)]
+    pub railing: Mm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum FurnitureKind {
     Futon,
     Bed,
@@ -138,6 +145,17 @@ pub enum FurnitureKind {
     SaunaStove,
     Toilet,
     Shower,
+}
+
+impl OpeningKind {
+    /// Usual width, height and sill.
+    pub fn default_size(self) -> (Mm, Mm, Mm) {
+        match self {
+            Self::Window => (1000, 1000, 900),
+            Self::Door => (900, 2100, 0),
+            Self::SlidingDoor => (900, 2000, 0),
+        }
+    }
 }
 
 impl FurnitureKind {
@@ -473,6 +491,7 @@ impl Cabin {
             depth: 4100,
             level: 2300,
             thickness: 200,
+            railing: 900,
         }));
         let wc_wall = c.push(Element::Partition(Partition {
             x: 1900,
@@ -509,7 +528,7 @@ impl Cabin {
             0,
         );
         opening(OpeningKind::Window, WallRef::East, 1150, 2200, 1500, 700);
-        opening(OpeningKind::Window, WallRef::West, 1800, 900, 600, 2500);
+        opening(OpeningKind::Window, WallRef::West, 1750, 1000, 800, 2500);
         opening(OpeningKind::Window, WallRef::North, 4500, 1200, 700, 1200);
         opening(OpeningKind::Window, WallRef::South, 4500, 1400, 1200, 900);
         let mut place = |kind, x, y, z, turns, size: Option<[Mm; 3]>| {

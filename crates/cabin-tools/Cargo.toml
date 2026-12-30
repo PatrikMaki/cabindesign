@@ -1,0 +1,21 @@
+[package]
+name = "cabin-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cabin"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+cabin-core = { path = "../cabin-core", features = ["schema"] }
+rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-io"] }
+schemars = "1.2.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.55.1", features = ["rt", "macros", "io-std", "net"] }

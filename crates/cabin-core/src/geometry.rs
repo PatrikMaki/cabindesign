@@ -144,6 +144,39 @@ impl Builder<'_> {
         }
     }
 
+    /// Uprights with gaps of 100 mm at most under a rail, as far as the roof lets them.
+    fn railing(&mut self, id: Id, loft: &Loft) {
+        const POST: Mm = 30;
+        let top = loft.level + loft.railing;
+        if loft.railing < 100 {
+            return;
+        }
+        for run in open_sides(self.cabin, loft) {
+            let north_south = run.depth() > run.width();
+            let length = run.width().max(run.depth());
+            let count = (length + 129) / 130;
+            for n in 0..count {
+                let (from, to) = (length * n / count, length * (n + 1) / count);
+                let part = |from, to| match north_south {
+                    true => Rect::sized(run.x0, run.y0 + from, run.width(), to - from),
+                    false => Rect::sized(run.x0 + from, run.y0, to - from, run.depth()),
+                };
+                let whole = part(from, to);
+                let b = &self.cabin.building;
+                let roof = [(whole.x0, whole.y0), (whole.x1, whole.y1)]
+                    .map(|(x, y)| b.roof_height(f64::from(x), f64::from(y)))
+                    .into_iter()
+                    .fold(f64::MAX, f64::min);
+                let post = part(from, (from + POST).min(to));
+                let under = f64::from(top - 40).min(roof) as Mm;
+                self.block(post, loft.level, under, Material::DarkWood, Some(id));
+                if f64::from(top) <= roof {
+                    self.block(whole, top - 40, top, Material::DarkWood, Some(id));
+                }
+            }
+        }
+    }
+
     fn roof(&mut self) {
         let b = &self.cabin.building;
         let o = b.roof.overhang;
@@ -242,8 +275,8 @@ impl Builder<'_> {
                 add(w / 2 + 5, 10, h * 7 / 8, w - 10, d - 10, h, M::Tatami);
             }
             K::StairChest => {
-                // Steps of at most 260 mm, each the top of a cupboard. They rise to the east.
-                let steps = (h + 259) / 260;
+                // Each step is the top of a cupboard. They rise to the east.
+                let steps = stair_steps(h);
                 for n in 0..steps {
                     let (x0, x1) = (w * n / steps, w * (n + 1) / steps);
                     let z = h * (n + 1) / steps;
@@ -331,6 +364,96 @@ impl Builder<'_> {
     }
 }
 
+/// The strips along a loft's edges where one could fall: not at an outer wall, nor where stairs
+/// or a ladder come up.
+pub fn open_sides(cabin: &Cabin, loft: &Loft) -> Vec<Rect> {
+    const WIDE: Mm = 40;
+    let (r, inner) = (loft.rect(), cabin.building.inner());
+    let mut out = Vec::new();
+    let sides = [
+        (
+            r.x0 > inner.x0 + 50,
+            Rect {
+                x1: r.x0 + WIDE,
+                ..r
+            },
+            true,
+        ),
+        (
+            r.x1 < inner.x1 - 50,
+            Rect {
+                x0: r.x1 - WIDE,
+                ..r
+            },
+            true,
+        ),
+        (
+            r.y0 > inner.y0 + 50,
+            Rect {
+                y1: r.y0 + WIDE,
+                ..r
+            },
+            false,
+        ),
+        (
+            r.y1 < inner.y1 - 50,
+            Rect {
+                y0: r.y1 - WIDE,
+                ..r
+            },
+            false,
+        ),
+    ];
+    for (_, strip, north_south) in sides.into_iter().filter(|s| s.0) {
+        let near = Rect {
+            x0: strip.x0 - 100,
+            y0: strip.y0 - 100,
+            x1: strip.x1 + 100,
+            y1: strip.y1 + 100,
+        };
+        let span = |r: &Rect| {
+            if north_south {
+                (r.y0, r.y1)
+            } else {
+                (r.x0, r.x1)
+            }
+        };
+        let mut gaps: Vec<(Mm, Mm)> = cabin
+            .furniture()
+            .filter(|(_, f)| f.kind.is_climb() && f.z < loft.level)
+            .filter(|(_, f)| f.z + f.height >= loft.level - 300)
+            .filter(|(_, f)| {
+                // It comes up at this side, not merely past its corner.
+                near.intersection(&f.rect())
+                    .is_some_and(|i| span(&i).1 - span(&i).0 > 200)
+            })
+            .map(|(_, f)| span(&f.rect()))
+            .collect();
+        gaps.sort_unstable();
+        let (mut at, end) = span(&strip);
+        gaps.push((end, end));
+        for (from, to) in gaps {
+            let until = from.min(end);
+            if until - at > 50 {
+                out.push(match north_south {
+                    true => Rect {
+                        y0: at,
+                        y1: until,
+                        ..strip
+                    },
+                    false => Rect {
+                        x0: at,
+                        x1: until,
+                        ..strip
+                    },
+                });
+            }
+            at = at.max(to);
+        }
+    }
+    out
+}
+
 /// A rectangle inside a `w` by `d` piece, after clockwise quarter turns of the piece.
 pub fn turned(r: Rect, w: Mm, d: Mm, quarter_turns: u8) -> Rect {
     match quarter_turns % 4 {
@@ -356,6 +479,11 @@ pub fn turned(r: Rect, w: Mm, d: Mm, quarter_turns: u8) -> Rect {
     }
 }
 
+/// The number of steps in a stair chest of this height: at most 260 mm each.
+pub fn stair_steps(height: Mm) -> Mm {
+    (height + 259) / 260
+}
+
 pub fn solids(cabin: &Cabin, view: View) -> Vec<Solid> {
     let mut b = Builder {
         cabin,
@@ -377,6 +505,7 @@ pub fn solids(cabin: &Cabin, view: View) -> Vec<Solid> {
                     Material::Loft,
                     Some(item.id),
                 );
+                b.railing(item.id, l);
             }
             Element::Furniture(f) => {
                 let on_loft = cabin

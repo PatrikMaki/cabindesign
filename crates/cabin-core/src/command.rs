@@ -63,7 +63,8 @@ pub(crate) fn check_element(cabin: &Cabin, element: &Element) -> Result<(), Stri
             size(l.width)?;
             size(l.depth)?;
             within("level", l.level, 500, 20_000)?;
-            within("thickness", l.thickness, 20, 600)
+            within("thickness", l.thickness, 20, 600)?;
+            within("railing", l.railing, 0, 2000)
         }
         Element::Furniture(f) => {
             place(f.x)?;
@@ -173,6 +174,15 @@ impl History {
         let revision = self.revision + 1;
         *self = Self::new(cabin);
         self.revision = revision;
+    }
+    /// Takes a cabin changed elsewhere, as one step that can be undone.
+    pub fn take(&mut self, cabin: Cabin) {
+        self.end_gesture();
+        if cabin != self.cabin {
+            self.undo.push(std::mem::replace(&mut self.cabin, cabin));
+            self.redo.clear();
+            self.revision += 1;
+        }
     }
     pub fn end_gesture(&mut self) {
         self.in_gesture = false;

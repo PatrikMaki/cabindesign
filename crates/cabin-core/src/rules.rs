@@ -10,9 +10,17 @@
 //!   read it otherwise.
 //!   <https://hel.fi/static/rakvv/ohjeet/Asunnon-parvi-ja-sen-kerrosalan-laskeminen.pdf>
 //!
+//! - Decree on safety in use 1007/2017: stairs, railings, escape windows and walking height.
+//!   <https://www.finlex.fi/fi/lainsaadanto/2017/1007>
+//! - Helsinki building control's guide on yard buildings, March 2026.
+//!   <https://www.hel.fi/static/rakvv/ohjeet/Piharakennukset_ja_rakennelmat.pdf>
+//!
+//! `guide` tells more of them, in words.
+//!
 //! The program never says a design is legal: that is for the municipality.
 
 use crate::{
+    geometry::{open_sides, stair_steps},
     measure::{Measures, loft_headroom, measure},
     model::*,
     text::Lang,
@@ -21,6 +29,14 @@ use crate::{
 pub const AREA_LIMIT: f64 = 30.0;
 pub const VOLUME_LIMIT: f64 = 120.0;
 pub const LOFT_SHARE: f64 = 0.30;
+/// Decree 1007/2017, section 14.
+pub const WALKING_HEIGHT: Mm = 2100;
+
+/// Whether a window is large enough to get out by (decree 1007/2017, section 15). The clear
+/// opening counts, which the frame makes smaller than this.
+fn escape_size(o: &Opening) -> bool {
+    o.height >= 600 && o.width >= 500 && o.height + o.width >= 1500
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -45,6 +61,11 @@ pub enum Code {
     LoftStructure,
     LoftNoWayUp,
     LoftNoWindow,
+    LoftWindowSmall,
+    LoftNoRailing,
+    SteepStairs,
+    WasteWater,
+    LittleDaylight,
     LoftOutside,
     LoftNoHeadroom,
     LowUnderLoft,
@@ -119,6 +140,7 @@ pub fn check(c: &Cabin) -> Report {
     permit(c, &measures, &mut out);
     lofts(c, &measures, &mut out);
     walls(c, &mut out);
+    daylight(c, &measures, &mut out);
     furniture(c, &mut out);
     out.0.sort_by_key(|f| std::cmp::Reverse(f.severity));
     Report {
@@ -181,25 +203,38 @@ fn permit(c: &Cabin, m: &Measures, out: &mut Findings) {
             Severity::Ask,
             Code::SleepingPlace,
             &sleeping,
-            "Nukkumapaikka: kunta voi tulkita mökin vapaa-ajan asunnoksi myös ilman hellaa. Kysy rakennusvalvonnasta.",
-            "Sleeping place: the municipality may take the cabin as a holiday home even without a cooking stove. Ask building control.",
+            "Nukkumapaikka: Helsingin ohjeessa aitta on lupavapaa, mutta ympäri vuoden ei saa asua. Muu kunta voi tulkita mökin vapaa-ajan asunnoksi ilman hellaakin. Kysy rakennusvalvonnasta.",
+            "Sleeping place: in Helsinki's guide a sleeping shed needs no permit, but nobody may live there all year. Another municipality may take the cabin as a holiday home even without a cooking stove. Ask building control.",
         );
     }
     out.add(
         Severity::Ask,
         Code::PlotRules,
         &[],
-        "Vaikka lupaa ei tarvittaisi, tontin rakennusoikeus, kaava, ranta-alue ja etäisyydet rajoihin sitovat. Tarkista kunnasta.",
-        "Even without a permit, the plot's building right, the plan, shore rules and distances to the boundaries apply. Check with the municipality.",
+        "Vaikka lupaa ei tarvittaisi, tontin rakennusoikeus, kaava, ranta-alue ja etäisyydet sitovat: esimerkiksi alle 8 m naapurirakennukseen vaatii palosuojausta. Tarkista kunnasta.",
+        "Even without a permit, the plot's building right, the plan, shore rules and distances apply: for one, less than 8 m to a neighbour's building calls for fire protection. Check with the municipality.",
     );
+    let water = of(|k| {
+        use FurnitureKind as F;
+        matches!(k, F::Toilet | F::Shower | F::KitchenCounter)
+    });
+    if !water.is_empty() {
+        out.add(
+            Severity::Ask,
+            Code::WasteWater,
+            &water,
+            "WC, suihku tai tiskiallas: jätevesijärjestelmä voi tarvita oman luvan, jos viemäriverkkoa ei ole. Kysy myös kuivakäymälästä.",
+            "Toilet, shower or sink: a waste water system may need a permit of its own where there is no sewer. Ask about a dry toilet too.",
+        );
+    }
     let fires = of(FurnitureKind::has_flue);
     if !fires.is_empty() {
         out.add(
             Severity::Note,
             Code::Fireplace,
             &fires,
-            "Tulisija: noudata laitteen suojaetäisyyksiä ja kysy hormin vaatimukset. Ohjelma ei tarkista niitä.",
-            "Fireplace: keep the device's safety distances and ask what the flue needs. The program does not check them.",
+            "Tulisija: noudata laitteen suojaetäisyyksiä ja kysy hormin vaatimukset. Helsingissä hormin on oltava vähintään 4 m naapurin rajasta. Ohjelma ei tarkista näitä.",
+            "Fireplace: keep the device's safety distances and ask what the flue needs. In Helsinki it must be at least 4 m from the neighbour's boundary. The program does not check these.",
         );
     }
 }
@@ -247,6 +282,21 @@ fn lofts(c: &Cabin, m: &Measures, out: &mut Findings) {
         "Parvi: Helsingin ohjeen mukaan kiinteän parven rakentaminen vaatii luvan, mutta kevyt, rakenteista irrallinen parvi rinnastuu huonekaluun. Kysy oman kuntasi tulkinta.",
         "Loft: by Helsinki's guide building a fixed loft needs a permit, but a light one not tied to the structure is like furniture. Ask how your municipality reads it.",
     );
+    for (id, f) in c.furniture() {
+        if f.kind == FurnitureKind::StairChest {
+            let steps = stair_steps(f.height);
+            let (rise, going) = (f.height / steps, f.width / steps);
+            if rise > 220 || going < 220 {
+                out.add(
+                    Severity::Ask,
+                    Code::SteepStairs,
+                    &[id],
+                    format!("Porraskaappi on jyrkkä: nousu {rise} mm, etenemä {going} mm. Asunnossa raja on väljimmilläänkin 220 / 220 mm. Kysy, sovelletaanko sitä matalaan nukkumaparveen."),
+                    format!("The stair chest is steep: it rises {rise} mm and goes {going} mm a step. In a home the limit is 220 / 220 mm at its loosest. Ask whether it applies to a low sleeping loft."),
+                );
+            }
+        }
+    }
     for (id, l) in c.lofts() {
         let r = l.rect();
         if !b.inner().contains(&r) {
@@ -269,13 +319,13 @@ fn lofts(c: &Cabin, m: &Measures, out: &mut Findings) {
             );
         }
         let under = l.level - l.thickness;
-        if under < 2000 {
+        if under < WALKING_HEIGHT {
             out.add(
                 Severity::Design,
                 Code::LowUnderLoft,
                 &[id],
-                format!("Parven alle jää vain {under} mm: siellä ei mahdu seisomaan kunnolla."),
-                format!("Only {under} mm is left under the loft: too low to stand in properly."),
+                format!("Parven alle jää {under} mm. Kulkuväylän korkeus on vähintään 2100 mm."),
+                format!("{under} mm is left under the loft. A way through must be at least 2100 mm high."),
             );
         }
         // A way up touches the loft (or nearly) and reaches its level, give or take one step.
@@ -300,17 +350,39 @@ fn lofts(c: &Cabin, m: &Measures, out: &mut Findings) {
                 "There is no way up to the loft: add a ladder or a stair chest at its edge.",
             );
         }
-        let window = c.openings().any(|(_, o)| {
-            o.kind == OpeningKind::Window
-                && !matches!(o.wall, WallRef::Partition(_))
-                && o.sill + o.height > l.level + 300
-                && c.wall(o.wall).is_some_and(|w| {
-                    w.slice(o.offset, o.offset + o.width)
-                        .intersection(&near)
-                        .is_some()
-                })
-        });
-        if !window {
+        let windows: Vec<(Id, &Opening)> = c
+            .openings()
+            .filter(|(_, o)| {
+                o.kind == OpeningKind::Window
+                    && !matches!(o.wall, WallRef::Partition(_))
+                    && o.sill + o.height > l.level + 300
+                    && c.wall(o.wall).is_some_and(|w| {
+                        w.slice(o.offset, o.offset + o.width)
+                            .intersection(&near)
+                            .is_some()
+                    })
+            })
+            .collect();
+        if !windows.is_empty() && !windows.iter().any(|(_, o)| escape_size(o)) {
+            out.add(
+                Severity::Design,
+                Code::LoftWindowSmall,
+                &[windows[0].0],
+                "Parven ikkuna on liian pieni varatieksi: vapaa aukko vähintään 600 mm korkea ja 500 mm leveä, summa vähintään 1500 mm.",
+                "The loft's window is too small to escape by: the clear opening must be at least 600 mm high and 500 mm wide, together at least 1500 mm.",
+            );
+        }
+        let needed = if l.level < 3000 { 900 } else { 1000 };
+        if l.railing < needed && !open_sides(c, l).is_empty() {
+            out.add(
+                Severity::Design,
+                Code::LoftNoRailing,
+                &[id],
+                format!("Parven avoimelle reunalle tarvitaan vähintään {needed} mm korkea kaide."),
+                format!("The loft's open side needs a railing at least {needed} mm high."),
+            );
+        }
+        if windows.is_empty() {
             out.add(
                 Severity::Design,
                 Code::LoftNoWindow,
@@ -393,6 +465,23 @@ fn walls(c: &Cabin, out: &mut Findings) {
                 );
             }
         }
+    }
+}
+
+fn daylight(c: &Cabin, m: &Measures, out: &mut Findings) {
+    let glass: f64 = c
+        .openings()
+        .filter(|(_, o)| o.kind == OpeningKind::Window && !matches!(o.wall, WallRef::Partition(_)))
+        .map(|(_, o)| f64::from(o.width) * f64::from(o.height) / 1e6)
+        .sum();
+    if glass < m.room_area / 10.0 {
+        out.add(
+            Severity::Note,
+            Code::LittleDaylight,
+            &[],
+            "Ikkunoita on alle 1/10 huonealasta. Raja koskee asuntoja, ei vapaa-ajan asuntoja, mutta mökistä voi tulla hämärä.",
+            "The windows are under 1/10 of the room area. The limit is for homes, not holiday homes, but the cabin may be dim.",
+        );
     }
 }
 

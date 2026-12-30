@@ -29,6 +29,7 @@ fn loft(x: Mm, y: Mm, width: Mm, depth: Mm, level: Mm) -> Element {
         depth,
         level,
         thickness: 200,
+        railing: 0,
     })
 }
 
@@ -397,4 +398,133 @@ fn turning_four_times_is_no_turn() {
     assert_eq!(f.rect().width(), start.rect().width());
     let r = Rect::sized(10, 20, 30, 40);
     assert_eq!(turned(turned(r, 100, 200, 1), 200, 100, 3), r);
+}
+
+#[test]
+fn a_loft_needs_a_railing_where_one_can_fall() {
+    let mut c = Cabin::example();
+    assert!(!check(&c).has(Code::LoftNoRailing));
+    let (id, mut l) = c.lofts().next().map(|(id, l)| (id, l.clone())).unwrap();
+    // The stairs come up in the open side, which leaves a strip on each side of them.
+    let sides = geometry::open_sides(&c, &l);
+    assert_eq!(sides.len(), 2, "{sides:?}");
+    assert_eq!((sides[0].y0, sides[0].y1), (200, 1850));
+    assert_eq!((sides[1].y0, sides[1].y1), (2500, 4300));
+    l.railing = 800;
+    c.apply(Command::Update {
+        id,
+        element: Element::Loft(l.clone()),
+    })
+    .unwrap();
+    assert!(check(&c).has(Code::LoftNoRailing));
+    // From wall to wall there is nothing to fall from.
+    l.width = 6200;
+    assert!(geometry::open_sides(&c, &l).is_empty());
+}
+
+#[test]
+fn an_escape_window_has_its_least_size() {
+    for (width, height, fits) in [
+        (900, 600, true),
+        (899, 600, false),
+        (1200, 599, false),
+        (499, 1200, false),
+        (500, 1000, true),
+    ] {
+        let mut c = Cabin::example();
+        let (id, mut o) = c
+            .openings()
+            .find(|(_, o)| o.wall == WallRef::West)
+            .map(|(id, o)| (id, o.clone()))
+            .unwrap();
+        (o.width, o.height) = (width, height);
+        c.apply(Command::Update {
+            id,
+            element: Element::Opening(o),
+        })
+        .unwrap();
+        let small = check(&c).has(Code::LoftWindowSmall);
+        assert_eq!(!small, fits, "{width} x {height}");
+    }
+}
+
+#[test]
+fn steep_stairs_and_waste_water_are_asked_about() {
+    let mut c = Cabin::example();
+    assert!(check(&c).has(Code::SteepStairs) && check(&c).has(Code::WasteWater));
+    let (id, mut f) = c
+        .furniture()
+        .find(|(_, f)| f.kind == FurnitureKind::StairChest)
+        .map(|(id, f)| (id, f.clone()))
+        .unwrap();
+    // Eight steps of 238 mm on, but 237 mm up.
+    (f.height, f.width) = (1900, 8 * 238);
+    c.apply(Command::Update {
+        id,
+        element: Element::Furniture(f),
+    })
+    .unwrap();
+    assert!(check(&c).has(Code::SteepStairs));
+    // Five steps, 220 mm each way.
+    let (id, mut f) = c
+        .furniture()
+        .find(|(i, _)| *i == id)
+        .map(|(i, f)| (i, f.clone()))
+        .unwrap();
+    (f.height, f.width) = (1100, 1100);
+    c.apply(Command::Update {
+        id,
+        element: Element::Furniture(f),
+    })
+    .unwrap();
+    assert!(!check(&c).has(Code::SteepStairs));
+    assert!(!check(&Cabin::empty()).has(Code::WasteWater));
+}
+
+#[test]
+fn files_from_before_railings_still_open() {
+    let old = Cabin::example()
+        .to_json()
+        .replace(",\n      \"railing\": 900", "");
+    assert!(!old.contains("railing"));
+    assert_eq!(
+        Cabin::from_json(&old)
+            .unwrap()
+            .lofts()
+            .next()
+            .unwrap()
+            .1
+            .railing,
+        0
+    );
+}
+
+#[test]
+fn a_change_from_elsewhere_is_one_undo_step() {
+    let mut h = History::new(Cabin::example());
+    h.take(Cabin::empty());
+    assert_eq!(*h.cabin(), Cabin::empty());
+    h.undo();
+    assert_eq!(*h.cabin(), Cabin::example());
+}
+
+#[test]
+fn the_store_keeps_cabins_by_name() {
+    use store::{Store, good_name};
+    let dir = std::env::temp_dir().join(format!("cabin-store-{}", std::process::id()));
+    let store = Store::new(dir.clone());
+    assert!(store.list().is_empty() && store.stamp("a").is_none());
+    store.save("Järvi mökki", &Cabin::example()).unwrap();
+    assert_eq!(store.list(), ["Järvi mökki"]);
+    assert_eq!(store.load("Järvi mökki").unwrap(), Cabin::example());
+    let before = store.stamp("Järvi mökki").unwrap();
+    store.save("Järvi mökki", &Cabin::empty()).unwrap();
+    assert_ne!(store.stamp("Järvi mökki").unwrap(), before);
+    std::fs::remove_dir_all(&dir).unwrap();
+    for good in ["Mökki 1", "a.b"] {
+        assert!(good_name(good));
+    }
+    for bad in ["", ".x", "../x", "a/b", " a", "a:b", "a\n"] {
+        assert!(!good_name(bad), "{bad:?}");
+    }
 }

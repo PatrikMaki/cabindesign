@@ -1,5 +1,6 @@
 //! What the program is doing right now: the cabin, the selection and the view settings.
 
+use crate::files::Dialog;
 use bevy::prelude::Resource;
 use cabin_core::{
     rules::{Report, check},
@@ -112,6 +113,39 @@ impl Editor {
         }
     }
 
+    /// Takes in what another program, such as an AI, did to the open file. With unsaved work
+    /// here it asks first. Not in the middle of a drag or a question.
+    pub fn look_for_changes(&mut self) {
+        if self.drag.is_some() || self.files.dialog.is_some() {
+            return;
+        }
+        let Some((theirs, stamp)) = self.files.changed_elsewhere() else {
+            return;
+        };
+        if theirs == *self.cabin() {
+            self.files.seen = Some(stamp);
+            self.files.saved = Some(self.history.revision());
+        } else if self.files.saved == Some(self.history.revision()) {
+            self.take_theirs(theirs, stamp);
+        } else {
+            self.files.dialog = Some(Dialog::Changed {
+                theirs: Box::new(theirs),
+                stamp,
+            });
+        }
+    }
+
+    pub fn take_theirs(&mut self, theirs: Cabin, stamp: cabin_core::store::Stamp) {
+        self.history.take(theirs);
+        self.files.seen = Some(stamp);
+        self.files.saved = Some(self.history.revision());
+        let text = self.lang.pick(
+            "Toinen ohjelma muutti mökkiä (voit kumota)",
+            "Another program changed the cabin (you can undo)",
+        );
+        self.notice = Some((text.into(), false));
+    }
+
     pub fn undo(&mut self) {
         self.drag = None;
         self.history.undo();
@@ -189,7 +223,7 @@ impl Editor {
     pub fn add_loft(&mut self) {
         let b = &self.cabin().building;
         let inner = b.inner();
-        let level = (b.wall_height - 300).max(2200);
+        let level = (b.wall_height - 300).max(2300);
         self.add(Element::Loft(Loft {
             x: inner.x0,
             y: inner.y0,
@@ -197,6 +231,7 @@ impl Editor {
             depth: inner.depth(),
             level,
             thickness: 200,
+            railing: 900,
         }));
     }
 
@@ -227,11 +262,7 @@ impl Editor {
             WallRef::Partition(_) => 0,
             _ => self.cabin().building.wall_thickness,
         };
-        let (width, height, sill) = match kind {
-            OpeningKind::Window => (1000, 1000, 900),
-            OpeningKind::Door => (900, 2100, 0),
-            OpeningKind::SlidingDoor => (900, 2000, 0),
-        };
+        let (width, height, sill) = kind.default_size();
         let last = shape.length() - corner - width;
         let free = |offset: Mm| {
             !self.cabin().openings().any(|(_, o)| {
