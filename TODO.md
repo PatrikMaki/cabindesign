@@ -2,6 +2,9 @@
 
 ## Next
 
+- [ ] Put the web version online: GitHub Pages when its Actions work, or a server (docs/hosting.md).
+      Then put the address in the README
+- [ ] Windows and Linux packages for v0.1.0: start the Release workflow again when Actions work
 - [ ] The plot: boundaries, neighbours' buildings and the shore, and checks of the distances to them
 - [ ] Limits from a municipality's own building ordinance
 - [ ] Terrace and canopy, with the 50 m² limit for a canopy
