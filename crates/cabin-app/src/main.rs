@@ -8,6 +8,8 @@ mod files;
 mod plan;
 mod ui;
 mod view3d;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use bevy::{
     camera::{CameraOutputMode, visibility::RenderLayers},
@@ -143,6 +145,10 @@ fn main() {
         }
     };
     ed.lang = args.lang;
+    #[cfg(target_arch = "wasm32")]
+    {
+        ed.lang = web::language();
+    }
     ed.layout = args.layout.unwrap_or(Layout::Split);
     ed.show_roof = args.roof;
     if let Some(kind) = args.select {
@@ -155,6 +161,10 @@ fn main() {
         primary_window: Some(Window {
             title: "Cabindesign".into(),
             resolution: (1500, 900).into(),
+            // In a browser: fill the page, and leave the browser's own keys to it.
+            canvas: Some("#cabindesign".into()),
+            fit_canvas_to_parent: true,
+            prevent_default_event_handling: false,
             ..default()
         }),
         ..default()
@@ -221,6 +231,8 @@ fn draw_ui(
 fn look_for_changes(mut ed: ResMut<Editor>, mut last: Local<Duration>, time: Res<Time<Real>>) {
     if time.elapsed().saturating_sub(*last) >= Duration::from_millis(500) {
         *last = time.elapsed();
+        #[cfg(target_arch = "wasm32")]
+        ui::take_picked_file(&mut ed);
         ed.look_for_changes();
     }
 }

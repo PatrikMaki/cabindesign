@@ -18,7 +18,7 @@
 - [ ] Sunlight by the time of day and year
 - [ ] DXF export
 - [ ] An icon; signed packages for Mac and Windows
-- [ ] A version for the browser
+- [ ] The web version on phones and tablets: touch and a narrow screen
 
 ## To check
 

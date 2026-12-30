@@ -1,0 +1,88 @@
+# Publishes the web version. In the repository's settings, Pages > Source must be "GitHub Actions".
+name: Web page
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      own_mac:
+        description: Build and publish on my own Mac (a runner with the label cabindesign-web)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  BINARYEN: version_134.a
+  BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
+
+jobs:
+  build:
+    if: ${{ !inputs.own_mac }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Tools
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-x86_64-linux.tar.gz"
+          echo "$BINARYEN_SHA256  $RUNNER_TEMP/binaryen.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/binaryen"
+          tar -xzf "$RUNNER_TEMP/binaryen.tar.gz" -C "$RUNNER_TEMP/binaryen" --strip-components 1
+          echo "$RUNNER_TEMP/binaryen/bin" >> "$GITHUB_PATH"
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          cargo install wasm-bindgen-cli --locked --version "$version"
+          cargo install cargo-about --locked --version 0.9.3 --features cli
+      - run: scripts/web.sh
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist/web
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.page.outputs.page_url }}
+    steps:
+      - id: page
+        uses: actions/deploy-pages@v5
+
+  # For when GitHub's own runners are not to be had. Only started by hand, so a pull request cannot
+  # get here. The Mac must have the tools scripts/web.sh needs.
+  own-mac:
+    if: ${{ inputs.own_mac }}
+    runs-on: [self-hosted, macOS, cabindesign-web]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.page.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/web.sh
+      - run: COPYFILE_DISABLE=1 tar --format gnutar -cf "$RUNNER_TEMP/artifact.tar" -C dist/web .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+      - id: page
+        uses: actions/deploy-pages@v5

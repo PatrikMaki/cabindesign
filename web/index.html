@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cabindesign</title>
+<meta name="description" content="Design a small cabin in 2D and 3D. Suunnittele pieni mökki 2D:nä ja 3D:nä.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 1 1 7h2v8h10V7h2z' fill='%23b07a45'/><path d='M7 10h2v5H7z' fill='%23333'/></svg>">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1b1b; color: #ddd; font: 16px/1.5 system-ui, sans-serif; }
+  #cabindesign { display: block; outline: none; touch-action: none; }
+  #start { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: .5rem; padding: 1rem; text-align: center; background: #1b1b1b; }
+  #start[hidden] { display: none; }
+  #start h1, #start p { margin: 0; }
+  progress { width: 16rem; max-width: 80vw; accent-color: #b07a45; }
+  small, small a { color: #aaa; }
+</style>
+</head>
+<body>
+<canvas id="cabindesign" tabindex="0"></canvas>
+<div id="start">
+  <h1>Cabindesign</h1>
+  <p id="text" role="status"></p>
+  <progress id="bar"></progress>
+  <small><a href="https://github.com/PatrikMaki/cabindesign">Source, GPL-3.0-or-later</a> ·
+    <a href="THIRD-PARTY-LICENSES.txt">Libraries</a></small>
+</div>
+<script type="module">
+const finnish = navigator.language.toLowerCase().startsWith("fi");
+const t = (fi, en) => finnish ? fi : en;
+document.documentElement.lang = t("fi", "en");
+const start = document.getElementById("start");
+const text = document.getElementById("text");
+const bar = document.getElementById("bar");
+const canvas = document.getElementById("cabindesign");
+text.textContent = t("Ladataan…", "Loading…");
+
+function fail(message) {
+  start.hidden = false;
+  bar.hidden = true;
+  text.textContent = message;
+}
+
+// The app's own shortcuts, which the browser would otherwise use for saving the page or a bookmark.
+canvas.addEventListener("keydown", (e) => {
+  const command = (e.metaKey || e.ctrlKey) && "szyd".includes(e.key.toLowerCase());
+  if (command || ["Tab", "Backspace", " ", "ArrowUp", "ArrowDown"].includes(e.key)) e.preventDefault();
+});
+canvas.addEventListener("wheel", (e) => e.preventDefault(), { passive: false });
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+/** Passes the program on as it comes, and shows how much of it has come. */
+async function load(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: ${response.status}`);
+  let done = 0;
+  bar.max = SIZE;
+  const count = new TransformStream({
+    transform(part, out) {
+      done += part.byteLength;
+      bar.value = done;
+      if (done >= SIZE) {
+        bar.removeAttribute("value");
+        text.textContent = t("Käynnistetään…", "Starting…");
+      }
+      out.enqueue(part);
+    },
+  });
+  return new Response(response.body.pipeThrough(count), { headers: { "Content-Type": "application/wasm" } });
+}
+
+if (!document.createElement("canvas").getContext("webgl2")) {
+  fail(t("Selaimesi ei tue WebGL 2 -grafiikkaa, jota ohjelma tarvitsee.", "Your browser has no WebGL 2 graphics, which this needs."));
+} else {
+  try {
+    const { default: init } = await import("./cabindesign.js?v=VERSION");
+    await init({ module_or_path: load("cabindesign_bg.wasm?v=VERSION") });
+    start.hidden = true;
+    canvas.focus();
+  } catch (error) {
+    console.error(error);
+    fail(t("Ohjelma ei käynnistynyt: ", "It did not start: ") + error);
+  }
+}
+</script>
+</body>
+</html>

@@ -1,10 +1,10 @@
 //! The folder of saved cabins: one JSON file each. The app and the MCP server share it.
+//! In a browser the files are kept in its local storage instead.
 
 use crate::Cabin;
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
 };
 
 #[derive(Clone, Debug)]
@@ -21,10 +21,7 @@ impl Store {
     }
 
     pub fn default_dir() -> PathBuf {
-        std::env::home_dir()
-            .unwrap_or_default()
-            .join("Documents")
-            .join("Cabindesign")
+        files::default_dir()
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -32,15 +29,11 @@ impl Store {
     }
 
     pub fn list(&self) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().into_string().ok()?;
-                let name = name.strip_suffix(".json")?;
-                (!name.starts_with('.')).then(|| name.to_owned())
-            })
+        let mut names: Vec<String> = files::list(&self.dir)
+            .iter()
+            .filter_map(|file| file.strip_suffix(".json"))
+            .filter(|name| !name.starts_with('.'))
+            .map(str::to_owned)
             .collect();
         names.sort_by_key(|n| n.to_lowercase());
         names
@@ -55,9 +48,11 @@ impl Store {
     }
 
     pub fn stamp(&self, name: &str) -> Option<Stamp> {
-        let meta = fs::metadata(self.path(name)).ok()?;
-        let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some((time.as_nanos() as u64, meta.len()))
+        files::stamp(&self.path(name))
+    }
+
+    pub fn exists(&self, name: &str) -> bool {
+        files::exists(&self.path(name))
     }
 }
 
@@ -73,18 +68,130 @@ pub fn good_name(name: &str) -> bool {
 }
 
 pub fn read(path: &Path) -> Result<Cabin, String> {
-    let json = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let json = files::read(path).map_err(|e| e.to_string())?;
     Cabin::from_json(&json)
 }
 
-/// Writes a new file and then moves it in place, so nobody ever sees half a file.
-pub fn write(path: &Path, text: &str) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+pub use files::{exists, rename, write};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod files {
+    use super::Stamp;
+    use std::{
+        fs, io,
+        path::{Path, PathBuf},
+        time::UNIX_EPOCH,
+    };
+
+    pub fn default_dir() -> PathBuf {
+        std::env::home_dir()
+            .unwrap_or_default()
+            .join("Documents")
+            .join("Cabindesign")
     }
-    let part = path.with_extension(format!("part-{}", std::process::id()));
-    fs::write(&part, text)?;
-    fs::rename(&part, path)
+
+    pub fn list(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect()
+    }
+
+    pub fn read(path: &Path) -> io::Result<String> {
+        fs::read_to_string(path)
+    }
+
+    pub fn exists(path: &Path) -> bool {
+        path.exists()
+    }
+
+    pub fn stamp(path: &Path) -> Option<Stamp> {
+        let meta = fs::metadata(path).ok()?;
+        let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some((time.as_nanos() as u64, meta.len()))
+    }
+
+    pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
+    /// Writes a new file and then moves it in place, so nobody ever sees half a file.
+    pub fn write(path: &Path, text: &str) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let part = path.with_extension(format!("part-{}", std::process::id()));
+        fs::write(&part, text)?;
+        fs::rename(&part, path)
+    }
+}
+
+/// The browser's local storage, with the whole path as the key.
+#[cfg(target_arch = "wasm32")]
+mod files {
+    use super::Stamp;
+    use std::{
+        hash::{DefaultHasher, Hash, Hasher},
+        io,
+        path::{Path, PathBuf},
+    };
+
+    fn storage() -> io::Result<web_sys::Storage> {
+        web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .ok_or_else(|| io::Error::other("the browser does not let this page save"))
+    }
+
+    fn key(path: &Path) -> &str {
+        path.to_str().expect("paths are made of names")
+    }
+
+    /// Other pages of the same site share the storage, so the keys need a folder.
+    pub fn default_dir() -> PathBuf {
+        "cabindesign".into()
+    }
+
+    pub fn list(dir: &Path) -> Vec<String> {
+        let Ok(storage) = storage() else {
+            return Vec::new();
+        };
+        let dir = format!("{}/", key(dir));
+        (0..storage.length().unwrap_or(0))
+            .filter_map(|i| storage.key(i).ok().flatten())
+            .filter_map(|key| key.strip_prefix(&dir).map(str::to_owned))
+            .collect()
+    }
+
+    pub fn read(path: &Path) -> io::Result<String> {
+        let text = storage()?.get_item(key(path)).ok().flatten();
+        text.ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    pub fn exists(path: &Path) -> bool {
+        read(path).is_ok()
+    }
+
+    /// There is no time to go by, but the texts are short enough to compare.
+    pub fn stamp(path: &Path) -> Option<Stamp> {
+        let text = read(path).ok()?;
+        let mut hasher = DefaultHasher::new();
+        text.hash(&mut hasher);
+        Some((hasher.finish(), text.len() as u64))
+    }
+
+    pub fn write(path: &Path, text: &str) -> io::Result<()> {
+        storage()?
+            .set_item(key(path), text)
+            .map_err(|_| io::Error::other("the browser's storage is full or not allowed"))
+    }
+
+    pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+        write(to, &read(from)?)?;
+        let _ = storage()?.remove_item(key(from));
+        Ok(())
+    }
 }
 
 /// What the app has open, kept between runs. The tools read it to know which cabin is meant.
@@ -101,7 +208,7 @@ impl Session {
     const FILE: &str = ".session.json";
 
     pub fn load(store: &Store) -> Self {
-        fs::read_to_string(store.dir.join(Self::FILE))
+        files::read(&store.dir.join(Self::FILE))
             .ok()
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default()

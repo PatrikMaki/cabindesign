@@ -138,6 +138,10 @@ fn top_bar(ui: &mut egui::Ui, ed: &mut Editor) {
             if ui.button(t("Avaa…", "Open…")).clicked() {
                 leave = Some(Next::Open);
             }
+            #[cfg(target_arch = "wasm32")]
+            if ui.button(t("Tuo tiedosto…", "Import a file…")).clicked() {
+                leave = Some(Next::Import);
+            }
             if let Some(next) = leave {
                 if unsaved(ed) {
                     ed.files.dialog = Some(Dialog::Leave { next });
@@ -151,6 +155,13 @@ fn top_bar(ui: &mut egui::Ui, ed: &mut Editor) {
             }
             if ui.button(t("Tallenna nimellä…", "Save as…")).clicked() {
                 save_as(ed);
+            }
+            #[cfg(target_arch = "wasm32")]
+            if ui
+                .button(t("Lataa tiedostona", "Download as a file"))
+                .clicked()
+            {
+                download(ed);
             }
         });
         if ui
@@ -624,6 +635,49 @@ fn go_on(ed: &mut Editor, next: Next) {
             let names = ed.files.store.list();
             ed.files.dialog = Some(Dialog::Open { names });
         }
+        #[cfg(target_arch = "wasm32")]
+        Next::Import => crate::web::pick_file(),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn download(ed: &mut Editor) {
+    let name = ed.files.name.as_ref().unwrap_or(&ed.cabin().name);
+    let name = if good_name(name) { name } else { "cabin" };
+    if crate::web::download(&format!("{name}.json"), &ed.cabin().to_json()).is_none() {
+        let failed = ed.lang.pick("Lataus ei onnistunut", "The download failed");
+        ed.notice = Some((failed.into(), true));
+    }
+}
+
+/// Opens the file the user picked, once the browser has read it.
+#[cfg(target_arch = "wasm32")]
+pub fn take_picked_file(ed: &mut Editor) {
+    let Some((name, json)) = crate::web::picked_file() else {
+        return;
+    };
+    match Cabin::from_json(&json) {
+        Ok(cabin) => {
+            begin(ed, cabin, None);
+            // The browser has no copy of it under a name yet.
+            ed.files.saved = None;
+        }
+        Err(e) => ed.notice = Some((format!("{name}: {e}"), true)),
+    }
+}
+
+/// Tells where the cabins are saved.
+fn place(ui: &mut egui::Ui, ed: &Editor) {
+    if cfg!(target_arch = "wasm32") {
+        quiet(
+            ui,
+            ed.lang.pick(
+                "Mökit tallentuvat vain tähän selaimeen. Lataa tärkeät myös tiedostona.",
+                "Cabins are saved in this browser only. Download the important ones as files too.",
+            ),
+        );
+    } else {
+        quiet(ui, ed.files.store.dir.display().to_string());
     }
 }
 
@@ -677,7 +731,7 @@ fn dialogs(ctx: &egui::Context, ed: &mut Editor) {
         match &mut dialog {
             Dialog::Open { names } => {
                 ui.heading(t("Avaa mökki", "Open a cabin"));
-                quiet(ui, ed.files.store.dir.display().to_string());
+                place(ui, ed);
                 if names.is_empty() {
                     ui.label(t("Ei tallennettuja mökkejä.", "No saved cabins."));
                 }
@@ -697,7 +751,7 @@ fn dialogs(ctx: &egui::Context, ed: &mut Editor) {
             }
             Dialog::SaveAs { name, replace } => {
                 ui.heading(t("Tallenna nimellä", "Save as"));
-                quiet(ui, ed.files.store.dir.display().to_string());
+                place(ui, ed);
                 if ui.text_edit_singleline(name).changed() {
                     *replace = false;
                 }
@@ -723,7 +777,7 @@ fn dialogs(ctx: &egui::Context, ed: &mut Editor) {
                 };
                 if ui.add_enabled(good, egui::Button::new(text)).clicked() {
                     let own = ed.files.name.as_ref() == Some(name);
-                    if !*replace && !own && ed.files.store.path(name).exists() {
+                    if !*replace && !own && ed.files.store.exists(name) {
                         *replace = true;
                     } else {
                         save_to(ed, name);

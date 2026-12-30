@@ -21,6 +21,13 @@ The first version works on the desktop (Bevy + egui), in Finnish and English:
 
 What comes next is in [TODO.md](TODO.md).
 
+## In the browser
+
+<https://patrikmaki.github.io/cabindesign/> is the same program with nothing to install. It needs a
+computer with a mouse and downloads about 9 MB the first time. Cabins are saved in that browser only,
+so download the important ones: File > Download as a file. The installed program opens the same
+files. The AI tools below need the installed program.
+
 ## Install
 
 Packages for Mac, Windows and Linux are under
@@ -88,7 +95,8 @@ shows them under "The rules and their sources", and the tools as `rules_guide`.
 ## Code
 
 - `crates/cabin-core`: the model, commands with undo, measurements, rules and 3D shapes; no UI.
-- `crates/cabin-app`: the desktop program.
+- `crates/cabin-app`: the program, for the desktop and the browser. `web/index.html` is its page, and
+  `scripts/web.sh` builds it.
 - `crates/cabin-tools`: `cabin`, the tools over MCP, HTTP and the command line.
 
 ## Licence

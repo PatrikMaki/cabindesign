@@ -19,3 +19,12 @@ opt-level = 3
 
 [profile.release]
 strip = true
+
+# The web page: smaller, as it is downloaded on every first visit.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+# wasm-bindgen reads what this would strip; wasm-opt strips it afterwards.
+strip = "none"

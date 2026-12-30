@@ -1888,6 +1888,9 @@ dependencies = [
  "bevy",
  "bevy_egui",
  "cabin-core",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -1897,6 +1900,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "web-sys",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@ use cabin_core::{
     Cabin,
     store::{self, Session, Stamp, Store},
 };
-use std::{fs, io, path::PathBuf};
+use std::{io, path::PathBuf};
 
 const AUTOSAVE: &str = ".autosave.json";
 
@@ -45,6 +45,9 @@ pub enum Next {
     Empty,
     Example,
     Open,
+    /// A file from the computer.
+    #[cfg(target_arch = "wasm32")]
+    Import,
 }
 
 impl Files {
@@ -94,7 +97,7 @@ impl Files {
         let last = Session::load(&self.store);
         self.name = last
             .name
-            .filter(|n| store::good_name(n) && self.store.path(n).exists());
+            .filter(|n| store::good_name(n) && self.store.exists(n));
         if last.saved
             && let Some(name) = &self.name
         {
@@ -106,7 +109,7 @@ impl Files {
         }
         self.seen = last.seen;
         let path = self.store.dir.join(AUTOSAVE);
-        if !path.exists() {
+        if !store::exists(&path) {
             self.name = None;
             return None;
         }
@@ -117,6 +120,6 @@ impl Files {
     /// Moves an automatic copy that cannot be read out of the way, so it is not written over.
     pub fn keep_bad_autosave(&self) {
         let dir = &self.store.dir;
-        let _ = fs::rename(dir.join(AUTOSAVE), dir.join(".autosave-unreadable.json"));
+        let _ = store::rename(&dir.join(AUTOSAVE), &dir.join(".autosave-unreadable.json"));
     }
 }
