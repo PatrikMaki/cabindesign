@@ -23,16 +23,16 @@ What comes next is in [TODO.md](TODO.md).
 
 ## In the browser
 
-The same program also runs as a web page, with nothing to install. It is not online yet;
-[docs/hosting.md](docs/hosting.md) tells how to put it on a server. It needs a computer with a mouse
-and downloads about 9 MB the first time. Cabins are saved in that browser only,
+<https://patrikmaki.github.io/cabindesign/> is the same program with nothing to install. It needs a
+computer with a mouse and downloads about 9 MB the first time. Cabins are saved in that browser only,
 so download the important ones: File > Download as a file. The installed program opens the same
 files. The AI tools below need the installed program.
+[docs/hosting.md](docs/hosting.md) tells how to put the page on a server of your own.
 
 ## Install
 
-A package for Mac is under [Releases](https://github.com/PatrikMaki/cabindesign/releases); those for
-Windows and Linux are still to come. Nobody has paid for signing them,
+Packages for Mac, Windows and Linux are under
+[Releases](https://github.com/PatrikMaki/cabindesign/releases). Nobody has paid for signing them,
 so the system warns the first time:
 
 - Mac: try to open it once, then allow it in System Settings > Privacy & Security > Open Anyway.
