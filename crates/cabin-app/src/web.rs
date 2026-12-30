@@ -19,6 +19,13 @@ pub fn language() -> Lang {
     }
 }
 
+/// Whether the page has caught the pointer.
+pub fn has_pointer() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document()?.pointer_lock_element())
+        .is_some()
+}
+
 fn element<T: JsCast>(tag: &str) -> Option<T> {
     let document = web_sys::window()?.document()?;
     document.create_element(tag).ok()?.dyn_into().ok()

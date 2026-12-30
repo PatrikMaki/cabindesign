@@ -8,6 +8,7 @@ mod files;
 mod plan;
 mod ui;
 mod view3d;
+mod walk;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -36,6 +37,7 @@ cabindesign [FILE.json]
   --lang fi|en         language
   --view 2d|split|3d   which views to show
   --roof               show the roof
+  --walk               begin walking inside
   --screenshot FILE    save a picture of the window as PNG and quit
   --select KIND        with --screenshot: choose the first piece of this kind (e.g. sofa)";
 
@@ -46,6 +48,7 @@ struct Args {
     lang: Lang,
     layout: Option<Layout>,
     roof: bool,
+    walk: bool,
     screenshot: Option<PathBuf>,
     select: Option<FurnitureKind>,
 }
@@ -57,6 +60,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         match arg.as_str() {
             "--dir" => out.dir = Some(value()?.into()),
             "--roof" => out.roof = true,
+            "--walk" => out.walk = true,
             "--screenshot" => out.screenshot = Some(value()?.into()),
             "--lang" => {
                 out.lang = match value()?.as_str() {
@@ -156,8 +160,12 @@ fn main() {
         ed.selected = first.map(|(id, _)| id);
     }
 
+    if args.walk {
+        ed.start_walk();
+    }
+
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+    let plugins = DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
             title: "Cabindesign".into(),
             resolution: (1500, 900).into(),
@@ -168,21 +176,26 @@ fn main() {
             ..default()
         }),
         ..default()
-    }))
-    .add_plugins(EguiPlugin::default())
-    .insert_resource(GlobalAmbientLight {
-        brightness: 700.0,
-        ..default()
-    })
-    .insert_resource(ed)
-    .init_resource::<SpaceRect>()
-    .init_resource::<Orbit>()
-    .add_systems(Startup, (setup_egui, view3d::setup))
-    .add_systems(Update, (view3d::orbit, view3d::rebuild))
-    .add_systems(
-        EguiPrimaryContextPass,
-        (draw_ui, view3d::fit_viewport).chain(),
-    );
+    });
+    // With a render thread of its own the program sometimes hangs when it closes: the two threads
+    // wait for each other. There is not much to draw, so one will do.
+    #[cfg(not(target_arch = "wasm32"))]
+    let plugins = plugins.disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
+    app.add_plugins(plugins)
+        .add_plugins(EguiPlugin::default())
+        .insert_resource(GlobalAmbientLight {
+            brightness: 700.0,
+            ..default()
+        })
+        .insert_resource(ed)
+        .init_resource::<SpaceRect>()
+        .init_resource::<Orbit>()
+        .add_systems(Startup, (setup_egui, view3d::setup))
+        .add_systems(Update, (walk::walk, view3d::orbit, view3d::rebuild).chain())
+        .add_systems(
+            EguiPrimaryContextPass,
+            (draw_ui, view3d::fit_viewport).chain(),
+        );
     if let Some(path) = args.screenshot {
         app.insert_resource(Shot { path, frames: 0 })
             .insert_resource(WinitSettings::continuous())

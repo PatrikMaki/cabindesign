@@ -195,6 +195,15 @@ pub fn plan_ui(ui: &mut egui::Ui, ed: &mut Editor) {
         .flat_map(|f| f.items.clone())
         .collect();
     draw(&painter, response.rect, scale, ed, &faulty);
+    if let Some(walk) = &ed.walk {
+        let at = scale.to_screen(walk.person.x as f32, walk.person.y as f32);
+        let (sin, cos) = (walk.angle as f32).sin_cos();
+        let (ahead, side) = (egui::vec2(sin, -cos), egui::vec2(cos, sin));
+        let tip = |f: f32, s: f32| at + ahead * f + side * s;
+        let nose = vec![tip(20.0, 0.0), tip(5.0, 7.0), tip(5.0, -7.0)];
+        painter.add(egui::Shape::convex_polygon(nose, CHOSEN, Stroke::NONE));
+        painter.circle(at, 8.0, CHOSEN, Stroke::new(2.0_f32, Color32::WHITE));
+    }
 }
 
 fn part_at_pointer(ui: &egui::Ui, ed: &Editor, scale: Scale) -> Option<Id> {

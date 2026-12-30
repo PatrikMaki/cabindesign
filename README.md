@@ -13,6 +13,7 @@ englanniksi, laskee kerrosalan ja tilavuuden ja kertoo, mitä Suomen säännöt 
 The first version works on the desktop (Bevy + egui), in Finnish and English:
 
 - a 2D plan and a 3D view of the same cabin, side by side
+- walking inside with W A S D and the mouse, up to the loft too, with the headroom at each spot
 - walls, doors, windows, partitions, a sleeping loft, gable and shed roofs
 - furnishing: sofa, chairs, tables, bed, mattress, cabinets, stair chest, tatami platform and more
 - floor area and volume as you draw, and findings from the Finnish rules

@@ -9,6 +9,8 @@ pub enum Material {
     Floor,
     Loft,
     Roof,
+    /// The boards under the roof.
+    Ceiling,
     Glass,
     Door,
     Wood,
@@ -38,11 +40,14 @@ pub struct View {
     pub lofts: bool,
     /// Walls are cut at this height, to see in.
     pub cut: Option<Mm>,
+    /// Doorways are empty, to walk through.
+    pub open_doors: bool,
 }
 
 struct Builder<'a> {
     cabin: &'a Cabin,
     solids: Vec<Solid>,
+    open_doors: bool,
 }
 
 impl Builder<'_> {
@@ -137,7 +142,9 @@ impl Builder<'_> {
                     leaf.y1 = leaf.y0 + thin;
                 }
                 let head = top.map(|t| t.min(f64::from(o.sill + o.height)));
-                self.solid(leaf, [f64::from(o.sill); 4], head, m, Some(*id));
+                if m == Material::Glass || !self.open_doors {
+                    self.solid(leaf, [f64::from(o.sill); 4], head, m, Some(*id));
+                }
                 z = z.max(o.sill + o.height);
             }
             self.solid(r, [f64::from(z); 4], top, material, item);
@@ -200,7 +207,9 @@ impl Builder<'_> {
         for r in slabs {
             let low = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
                 .map(|(x, y)| self.cabin.building.roof_height(f64::from(x), f64::from(y)));
-            self.solid(r, low, low.map(|z| z + upright), Material::Roof, None);
+            let boards = low.map(|z| z + upright.min(20.0));
+            self.solid(r, low, boards, Material::Ceiling, None);
+            self.solid(r, boards, low.map(|z| z + upright), Material::Roof, None);
         }
     }
 
@@ -488,6 +497,7 @@ pub fn solids(cabin: &Cabin, view: View) -> Vec<Solid> {
     let mut b = Builder {
         cabin,
         solids: Vec::new(),
+        open_doors: view.open_doors,
     };
     let floor = cabin.building.floor_thickness.max(1);
     b.block(cabin.building.outer(), -floor, 0, Material::Floor, None);

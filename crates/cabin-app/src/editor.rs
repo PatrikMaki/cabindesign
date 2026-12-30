@@ -33,6 +33,8 @@ pub struct Editor {
     pub show_lofts: bool,
     pub low_walls: bool,
     pub drag: Option<Drag>,
+    /// The person walking inside, if there is one.
+    pub walk: Option<crate::walk::Walk>,
     pub files: crate::files::Files,
     /// The last thing worth telling: the text, and whether it is an error.
     pub notice: Option<(String, bool)>,
@@ -53,6 +55,7 @@ impl Editor {
             show_lofts: true,
             low_walls: false,
             drag: None,
+            walk: None,
             files,
             notice: None,
         }

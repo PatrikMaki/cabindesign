@@ -9,6 +9,7 @@ const FULL: View = View {
     roof: true,
     lofts: true,
     cut: None,
+    open_doors: false,
 };
 
 fn close(a: f64, b: f64) {
@@ -345,6 +346,7 @@ fn cut_walls_stop_at_the_cut() {
         roof: false,
         lofts: false,
         cut: Some(1200),
+        open_doors: false,
     };
     for s in solids(&Cabin::example(), view) {
         if matches!(s.material, Material::OuterWall | Material::InnerWall) {

@@ -9,6 +9,7 @@ pub mod model;
 pub mod rules;
 pub mod store;
 pub mod text;
+pub mod walk;
 
 pub use command::{Command, History};
 pub use model::*;

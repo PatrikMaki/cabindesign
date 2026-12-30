@@ -65,6 +65,9 @@ pub fn ui(ctx: &egui::Context, ed: &mut Editor) -> Option<egui::Rect> {
         }
         Layout::Space => Some(ctx.available_rect()),
     };
+    if let Some(space) = space {
+        walk_help(ctx, ed, space);
+    }
     dialogs(ctx, ed);
     space
 }
@@ -103,7 +106,8 @@ fn shortcuts(ctx: &egui::Context, ed: &mut Editor) {
     if pressed(Modifiers::COMMAND, Key::D) {
         ed.duplicate_selected();
     }
-    if ed.drag.is_none() {
+    // Walking has the plain keys to itself.
+    if ed.drag.is_none() && ed.walk.is_none() {
         if pressed(Modifiers::NONE, Key::R) {
             ed.turn_selected();
         }
@@ -113,6 +117,52 @@ fn shortcuts(ctx: &egui::Context, ed: &mut Editor) {
         if pressed(Modifiers::NONE, Key::Escape) {
             ed.selected = None;
         }
+    }
+}
+
+/// Over the view: the keys, and how high the ceiling is at this spot.
+fn walk_help(ctx: &egui::Context, ed: &Editor, space: egui::Rect) {
+    let Some(walk) = &ed.walk else { return };
+    let lang = ed.lang;
+    let t = |fi, en| lang.pick(fi, en);
+    let room = walk.headroom();
+    let mut lines = vec![(
+        match walk.looking {
+            true => t("Esc: vapauta hiiri", "Esc: free the mouse"),
+            false => t(
+                "Klikkaa: katsele hiirellä · Esc: lopeta",
+                "Click: look with the mouse · Esc: stop",
+            ),
+        }
+        .to_owned(),
+        Color32::WHITE,
+    )];
+    let keys = t(
+        "W A S D: kävele · Vaihto: nopeammin · Nuolet: käänny",
+        "W A S D: walk · Shift: faster · Arrows: turn",
+    );
+    lines.push((keys.into(), Color32::WHITE));
+    // Outdoors there is none.
+    if room < 20_000.0 {
+        let text = format!(
+            "{}: {} m",
+            t("Vapaa korkeus", "Headroom"),
+            lang.number((room / 10.0).floor() / 100.0, 2)
+        );
+        let low = room < f64::from(cabin_core::rules::WALKING_HEIGHT);
+        lines.push((text, if low { YELLOW } else { Color32::WHITE }));
+    }
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, "walk".into()));
+    let p = p.with_clip_rect(space);
+    let font = egui::FontId::proportional(14.0);
+    let mut at = space.left_bottom() + egui::vec2(12.0, -10.0);
+    for (text, color) in lines {
+        let text = p.layout(text, font.clone(), color, space.width() - 24.0);
+        at.y -= text.size().y;
+        let back = egui::Rect::from_min_size(at, text.size()).expand2(egui::vec2(6.0, 2.0));
+        p.rect_filled(back, 3.0, Color32::from_black_alpha(150));
+        p.galley(at, text, color);
+        at.y -= 5.0;
     }
 }
 
@@ -183,6 +233,16 @@ fn top_bar(ui: &mut egui::Ui, ed: &mut Editor) {
         ui.selectable_value(&mut ed.layout, Layout::Plan, "2D");
         ui.selectable_value(&mut ed.layout, Layout::Split, "2D + 3D");
         ui.selectable_value(&mut ed.layout, Layout::Space, "3D");
+        let walks = ed.walk.is_some();
+        if ui
+            .selectable_label(walks, t("Kävele sisällä", "Walk inside"))
+            .clicked()
+        {
+            match walks {
+                true => ed.stop_walk(),
+                false => ed.start_walk(),
+            }
+        }
         ui.separator();
         ui.checkbox(&mut ed.show_roof, t("Katto", "Roof"));
         ui.checkbox(&mut ed.show_lofts, t("Parvi", "Loft"));
@@ -617,6 +677,7 @@ fn guide_ui(ui: &mut egui::Ui, lang: Lang) {
 }
 
 fn begin(ed: &mut Editor, cabin: Cabin, name: Option<String>) {
+    ed.stop_walk();
     ed.history.reset(cabin);
     ed.selected = None;
     ed.drag = None;

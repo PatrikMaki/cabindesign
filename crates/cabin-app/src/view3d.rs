@@ -28,6 +28,10 @@ pub struct CabinMesh;
 #[derive(Component)]
 pub struct Ground;
 
+/// Lights the rooms while one walks inside.
+#[derive(Component)]
+pub struct Lamp;
+
 #[derive(Resource)]
 pub struct Orbit {
     pub yaw: f32,
@@ -80,6 +84,17 @@ pub fn setup(
         .build(),
     ));
     commands.spawn((
+        Lamp,
+        PointLight {
+            intensity: 120_000.0,
+            range: 20.0,
+            radius: 0.1,
+            ..default()
+        },
+        Transform::default(),
+        Visibility::Hidden,
+    ));
+    commands.spawn((
         Ground,
         Mesh3d(meshes.add(Plane3d::default().mesh().size(80.0, 80.0))),
         MeshMaterial3d(materials.add(StandardMaterial {
@@ -92,7 +107,7 @@ pub fn setup(
 }
 
 /// From the model's millimetres (x east, y south, z up) to metres round the cabin's middle.
-fn to_space(b: &Building, p: [f64; 3]) -> Vec3 {
+pub fn to_space(b: &Building, p: [f64; 3]) -> Vec3 {
     Vec3::new(
         (p[0] - f64::from(b.width) / 2.0) as f32,
         p[2] as f32,
@@ -148,6 +163,7 @@ fn material_of(stuff: Stuff, chosen: bool) -> StandardMaterial {
         Stuff::Floor => (0.72, 0.56, 0.38, 0.7),
         Stuff::Loft => (0.82, 0.68, 0.46, 0.8),
         Stuff::Roof => (0.20, 0.21, 0.23, 0.8),
+        Stuff::Ceiling => (0.86, 0.76, 0.60, 0.9),
         Stuff::Glass => (0.65, 0.82, 0.92, 0.1),
         Stuff::Door => (0.30, 0.42, 0.38, 0.7),
         Stuff::Wood => (0.76, 0.58, 0.38, 0.7),
@@ -178,7 +194,7 @@ fn material_of(stuff: Stuff, chosen: bool) -> StandardMaterial {
 }
 
 /// Builds the meshes anew when the cabin, the choice or the view settings change.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn rebuild(
     mut commands: Commands,
     ed: Res<Editor>,
@@ -186,13 +202,15 @@ pub fn rebuild(
     mut materials: ResMut<Assets<StandardMaterial>>,
     old: Query<Entity, With<CabinMesh>>,
     mut ground: Single<&mut Transform, With<Ground>>,
+    mut lamp: Single<(&mut Transform, &mut Visibility), (With<Lamp>, Without<Ground>)>,
     mut done: Local<Option<(u64, Option<Id>, View)>>,
     mut palette: Local<HashMap<(Stuff, bool), Handle<StandardMaterial>>>,
 ) {
     let view = View {
-        roof: ed.show_roof,
-        lofts: ed.show_lofts,
-        cut: ed.low_walls.then_some(1200),
+        roof: ed.show_roof || ed.walk.is_some(),
+        lofts: ed.show_lofts || ed.walk.is_some(),
+        cut: ed.low_walls.then_some(1200).filter(|_| ed.walk.is_none()),
+        open_doors: ed.walk.is_some(),
     };
     let now = (ed.history.revision(), ed.selected, view);
     if done.replace(now) == Some(now) {
@@ -214,17 +232,29 @@ pub fn rebuild(
         let material = palette
             .entry(key)
             .or_insert_with(|| materials.add(material_of(key.0, key.1)));
-        commands.spawn((
+        let mut part = commands.spawn((
             CabinMesh,
             Mesh3d(meshes.add(mesh_of(b, &group))),
             MeshMaterial3d(material.clone()),
         ));
+        if key.0 == Stuff::Glass {
+            // The sun shines in.
+            part.insert(bevy::light::NotShadowCaster);
+        }
     }
+    let (x, y) = (f64::from(b.width) / 2.0, f64::from(b.depth) / 2.0);
+    lamp.0.translation = to_space(b, [x, y, b.roof_height(x, y) - 400.0]);
+    *lamp.1 = match ed.walk.is_some() {
+        true => Visibility::Visible,
+        false => Visibility::Hidden,
+    };
     ground.translation.y = -(b.floor_thickness as f32) / 1000.0 - 0.005;
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn orbit(
     mut contexts: EguiContexts,
+    ed: Res<Editor>,
     space: Res<SpaceRect>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
@@ -232,6 +262,10 @@ pub fn orbit(
     mut orbit: ResMut<Orbit>,
     mut camera: Single<&mut Transform, With<SpaceCamera>>,
 ) -> Result {
+    if ed.walk.is_some() {
+        orbit.held = false;
+        return Ok(());
+    }
     let ctx = contexts.ctx_mut()?;
     let inside = space.0.is_some_and(|r| {
         ctx.pointer_latest_pos()
@@ -317,6 +351,7 @@ mod tests {
             roof: true,
             lofts: true,
             cut: None,
+            open_doors: false,
         };
         for solid in solids(&cabin, view) {
             let b = &cabin.building;
