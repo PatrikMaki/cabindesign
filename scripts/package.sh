@@ -16,6 +16,8 @@ rm -rf "$out"
 mkdir -p "$out"
 
 export MACOSX_DEPLOYMENT_TARGET=11.0
+# Keeps the folders of the computer that builds it out of the programs.
+export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/cabindesign"
 for target in "$@"; do
     cargo build --release --locked --target "$target" -p cabin-app -p cabin-tools
 done
